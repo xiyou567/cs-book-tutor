@@ -71,4 +71,10 @@
 
 ## 安装
 
+GitHub 仓库：<https://github.com/xiyou567/cs-book-tutor>（当前为 private，可自行改为 public）
+
+```bash
+git clone https://github.com/xiyou567/cs-book-tutor.git
+```
+
 本地目录安装（DSH Desktop：插件 → 添加插件 → 选择本目录），或在本会话里由 `plugin_manager` 安装。
