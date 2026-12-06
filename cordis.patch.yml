@@ -1,0 +1,6 @@
+# CS Book Tutor: Host tools, local SQLite backend, visual Client panel.
+- insert:
+    - id: cs-book-tutor
+      name: cs-book-tutor
+      config:
+        maxAnalysisChars: 14000

@@ -1,0 +1,55 @@
+{
+  "name": "cs-book-tutor",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Whole-book AI reading tutor for computer science books, with dynamic plans, evidence-based mastery and visual progress.",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib/index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md",
+    "py",
+    "vendor",
+    "skills"
+  ],
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "reading",
+    "tutor",
+    "book",
+    "pdf",
+    "epub",
+    "sqlite"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xiyou567/cs-book-tutor.git"
+  },
+  "homepage": "https://github.com/xiyou567/cs-book-tutor#readme",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  }
+}

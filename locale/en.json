@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "CS Book Tutor",
+    "description": "An AI reading tutor for any computer-science book. Import PDF, EPUB, Markdown or TXT; the AI reads and analyzes the whole book with a verified coverage ledger, asks about your background, builds a personalized dynamic plan, teaches from the original text with page citations and comprehension checks, and tracks a skill-tree map, calendar, mastery charts and reviews. Open it from the reading-tutor button under the composer."
+  }
+}
