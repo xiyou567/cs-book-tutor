@@ -36,6 +36,8 @@ from store import (  # noqa: E402
     coverage,
     delete_book,
     delete_note,
+    book_storage,
+    point_history,
     ensure_schema,
     generate_plan,
     get_book,
@@ -73,6 +75,11 @@ def _resolve_source(path: str) -> str:
         raise DomainError("not_a_file", f"Not a file: {target}")
     if target.suffix.lower() not in (".pdf", ".epub", ".md", ".markdown", ".txt"):
         raise DomainError("unsupported_format", "Supported formats: PDF, EPUB, Markdown, TXT")
+    size = target.stat().st_size
+    if size > 1024 * 1024 * 1024:
+        raise DomainError("file_too_large", "Book file exceeds the 1 GB import limit")
+    if size <= 0:
+        raise DomainError("empty_file", "Book file is empty")
     return str(target)
 
 
@@ -134,6 +141,12 @@ def dispatch(conn, data_dir: str, command: str, args: dict) -> dict:
         return data
     if command == "coverage":
         return coverage(conn, _must_book(conn, args))
+    if command == "book_storage":
+        return book_storage(conn, _must_book(conn, args))
+    if command == "point_history":
+        return point_history(
+            conn, _must_book(conn, args), args.get("pointId", ""), int(args.get("limit") or 20)
+        )
     if command == "analysis_next":
         return analysis_next(
             conn,

@@ -111,11 +111,16 @@ Only `book_plan action=confirm` after explicit yes. If the user changes daily ti
 - Mastery is evidence-based. Reading time, page count and unit completion never raise it.
 - `book_assess` must include `pointResults` for 2-4 knowledge points actually tested when the chapter
   has points; the backend rejects a coarse chapter score. Point ids are in `book_start.chapter.
-  knowledgePoints` or in a due-review entry.
+  knowledgePoints` or in a due-review entry. For each point include `difficulty` 1-5 and a stable
+  `questionKey`; reusing a key is treated as repeated exposure and gives much weaker evidence.
 - One point's mastery needs repeated evidence across different questions; do not drill the same
   wording until it passes.
+- Mastery is deterministic backend logic: a first correct answer usually starts around 30-40, not
+  100. Wrong answers lower it gradually, and long-unreviewed points decay in display/review priority.
 - `book_assess` without learner answers is a protocol violation. If the learner has not answered,
   ask first.
+- If the learner asks why a point is weak or due, call `book_point_history` and explain from the
+  real counts/history; do not invent a reason.
 - If a key point is repeatedly wrong, schedule targeted review and reduce new content for that day.
 - If the learner is much faster than planned, shorten later units; if slower, extend or split units.
 - If several days are missed, `book_start` still returns the current unit. Recalculate with

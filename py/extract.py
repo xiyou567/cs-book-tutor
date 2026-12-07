@@ -22,6 +22,12 @@ class ExtractError(Exception):
     """A book could not be parsed."""
 
 
+MAX_PDF_PAGES = 5000
+MAX_EPUB_ENTRIES = 5000
+MAX_EPUB_UNCOMPRESSED = 512 * 1024 * 1024
+MAX_EPUB_ENTRY = 64 * 1024 * 1024
+
+
 @dataclass
 class ExtractedChapter:
     title: str
@@ -228,6 +234,8 @@ def extract_pdf(path: str) -> ExtractedBook:
                 reader.decrypt("")
             except Exception as exc:
                 raise ExtractError("PDF is encrypted and cannot be read") from exc
+        if len(reader.pages) > MAX_PDF_PAGES:
+            raise ExtractError(f"PDF has too many pages (limit {MAX_PDF_PAGES})")
         page_texts = [clean_text(page.extract_text() or "") for page in reader.pages]
     except ExtractError:
         raise
@@ -386,6 +394,19 @@ def _epub_text(path: str) -> tuple[list[tuple[str, str]], str, str, dict]:
     except Exception as exc:
         raise ExtractError(f"Not a valid EPUB archive: {exc}") from exc
     with zf:
+        infos = zf.infolist()
+        if len(infos) > MAX_EPUB_ENTRIES:
+            raise ExtractError(f"EPUB contains too many entries (limit {MAX_EPUB_ENTRIES})")
+        total_uncompressed = 0
+        for info in infos:
+            name = info.filename.replace("\\", "/")
+            if name.startswith("/") or ".." in name.split("/"):
+                raise ExtractError("EPUB contains an unsafe archive path")
+            if info.file_size > MAX_EPUB_ENTRY:
+                raise ExtractError("EPUB contains an oversized entry")
+            total_uncompressed += info.file_size
+            if total_uncompressed > MAX_EPUB_UNCOMPRESSED:
+                raise ExtractError("EPUB uncompressed size exceeds the safety limit")
         try:
             container = ET.fromstring(zf.read("META-INF/container.xml"))
         except Exception as exc:

@@ -21,7 +21,7 @@ from extract import (
     split_chunks,
 )
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 def now_iso() -> str:
@@ -52,7 +52,72 @@ def connect(db_path: str) -> sqlite3.Connection:
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")
     conn.execute("PRAGMA synchronous = NORMAL")
+    conn.execute("PRAGMA busy_timeout = 20000")
     return conn
+
+
+def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+
+
+def _migrate_v2(conn: sqlite3.Connection) -> None:
+    """Add evidence/history columns without dropping or rewriting user data."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        columns = _table_columns(conn, "knowledge_points")
+        additions = {
+            "correct_count": "INTEGER NOT NULL DEFAULT 0",
+            "wrong_count": "INTEGER NOT NULL DEFAULT 0",
+            "streak": "INTEGER NOT NULL DEFAULT 0",
+            "last_result": "TEXT",
+            "last_answered_at": "TEXT",
+            "distinct_questions": "INTEGER NOT NULL DEFAULT 0",
+            "status": "TEXT NOT NULL DEFAULT 'unlearned'",
+        }
+        for name, definition in additions.items():
+            if name not in columns:
+                conn.execute(f"ALTER TABLE knowledge_points ADD COLUMN {name} {definition}")
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS point_attempts (
+              id TEXT PRIMARY KEY,
+              book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+              chapter_id TEXT NOT NULL REFERENCES chapters(id) ON DELETE CASCADE,
+              point_id TEXT NOT NULL REFERENCES knowledge_points(id) ON DELETE CASCADE,
+              correct INTEGER NOT NULL,
+              difficulty INTEGER NOT NULL DEFAULT 3,
+              question_key TEXT,
+              mastery_before REAL NOT NULL DEFAULT 0,
+              mastery_after REAL NOT NULL DEFAULT 0,
+              weight REAL NOT NULL DEFAULT 1,
+              created_at TEXT NOT NULL
+            )"""
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_point_attempts_point ON point_attempts(point_id, created_at)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_point_attempts_book ON point_attempts(book_id, created_at)")
+        # Conservative backfill from the legacy attempts/mastery fields. The old
+        # schema did not store per-attempt evidence, so old points start with a
+        # synthetic history and can rise/fall from the next real answer onward.
+        conn.execute(
+            """UPDATE knowledge_points SET
+              correct_count = CASE WHEN attempts > 0 THEN CAST(ROUND(attempts * mastery / 100.0) AS INTEGER) ELSE 0 END,
+              wrong_count = CASE WHEN attempts > 0 THEN attempts - CAST(ROUND(attempts * mastery / 100.0) AS INTEGER) ELSE 0 END,
+              last_answered_at = COALESCE(last_answered_at, updated_at),
+              last_result = CASE WHEN attempts > 0 THEN CASE WHEN mastery >= 50 THEN 'correct' ELSE 'wrong' END ELSE NULL END,
+              distinct_questions = CASE WHEN attempts > 0 THEN attempts ELSE 0 END,
+              status = CASE
+                WHEN attempts = 0 THEN 'unlearned'
+                WHEN mastery >= 85 AND attempts >= 4 THEN 'proficient'
+                WHEN mastery >= 70 AND attempts >= 3 THEN 'mastered'
+                WHEN mastery >= 45 THEN 'learning'
+                ELSE 'introduced'
+              END
+            WHERE last_answered_at IS NULL"""
+        )
+        conn.execute("PRAGMA user_version = 2")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
 
 
 def ensure_schema(conn: sqlite3.Connection) -> None:
@@ -312,8 +377,13 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
         );
         """
     )
-    conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     conn.commit()
+    if version < 1:
+        conn.execute("PRAGMA user_version = 1")
+        conn.commit()
+        version = 1
+    if version < 2:
+        _migrate_v2(conn)
 
 
 # ---------------------------------------------------------------------------
@@ -378,6 +448,11 @@ def get_book(conn: sqlite3.Connection, book_id: str) -> sqlite3.Row:
     if row is None:
         raise DomainError("book_not_found", f"Book not found: {book_id}")
     return row
+
+
+def book_storage(conn: sqlite3.Connection, book_id: str) -> dict:
+    row = get_book(conn, book_id)
+    return {"bookId": book_id, "storedPath": row["stored_path"]}
 
 
 def list_books(conn: sqlite3.Connection) -> list[dict]:
@@ -513,7 +588,16 @@ def overview(conn: sqlite3.Connection, book_id: str) -> dict:
         "knowledgePoints": [
             {
                 "id": p["id"], "chapterId": p["chapter_id"], "title": p["title"],
-                "mastery": round(float(p["mastery"]), 1), "attempts": p["attempts"],
+                "mastery": round(float(p["mastery"]), 1),
+                "effectiveMastery": effective_mastery(p["mastery"], p["last_answered_at"]),
+                "attempts": p["attempts"],
+                "correctCount": p["correct_count"],
+                "wrongCount": p["wrong_count"],
+                "streak": p["streak"],
+                "distinctQuestions": p["distinct_questions"],
+                "status": p["status"],
+                "lastResult": p["last_result"],
+                "lastAnsweredAt": p["last_answered_at"],
                 "reviewDue": p["review_due"],
             }
             for p in points
@@ -523,6 +607,7 @@ def overview(conn: sqlite3.Connection, book_id: str) -> dict:
                 "id": r["id"], "chapterId": r["chapter_id"], "dueAt": r["due_at"],
                 "intervalDays": r["interval_days"], "status": r["status"],
                 "completedAt": r["completed_at"], "lapses": r["lapses"],
+                "reason": review_reason(conn, r["chapter_id"]),
             }
             for r in reviews
         ],
@@ -1335,10 +1420,13 @@ def next_task(conn: sqlite3.Connection, book_id: str, include_excerpt: bool = Tr
                 {
                     "id": p["id"], "title": p["title"],
                     "mastery": round(float(p["mastery"]), 1),
+                    "effectiveMastery": effective_mastery(p["mastery"], p["last_answered_at"]),
                     "attempts": p["attempts"],
+                    "status": p["status"],
+                    "reviewDue": p["review_due"],
                 }
                 for p in conn.execute(
-                    "SELECT id, title, mastery, attempts FROM knowledge_points "
+                    "SELECT id, title, mastery, last_answered_at, attempts, status, review_due FROM knowledge_points "
                     "WHERE chapter_id=? ORDER BY ordinal",
                     (row["chapter_id"],),
                 ).fetchall()
@@ -1395,10 +1483,13 @@ def read_chapter(conn: sqlite3.Connection, book_id: str, chapter_id: str,
             {
                 "id": p["id"], "title": p["title"],
                 "mastery": round(float(p["mastery"]), 1),
+                "effectiveMastery": effective_mastery(p["mastery"], p["last_answered_at"]),
                 "attempts": p["attempts"],
+                "status": p["status"],
+                "reviewDue": p["review_due"],
             }
             for p in conn.execute(
-                "SELECT id, title, mastery, attempts FROM knowledge_points "
+                "SELECT id, title, mastery, last_answered_at, attempts, status, review_due FROM knowledge_points "
                 "WHERE chapter_id=? ORDER BY ordinal",
                 (chapter_id,),
             ).fetchall()
@@ -1450,6 +1541,113 @@ def complete_unit(conn: sqlite3.Connection, book_id: str, unit_id: str, minutes:
             "next": next_task(conn, book_id, include_excerpt=False)}
 
 
+def _days_since(iso_value: str | None) -> float:
+    if not iso_value:
+        return 9999.0
+    try:
+        then = datetime.fromisoformat(iso_value)
+        if then.tzinfo is None:
+            then = then.astimezone()
+        return max(0.0, (datetime.now().astimezone() - then).total_seconds() / 86400.0)
+    except Exception:
+        return 9999.0
+
+
+def effective_mastery(mastery: float, last_answered_at: str | None) -> float:
+    """Display/review confidence decays only after a long unreviewed gap."""
+    days = _days_since(last_answered_at)
+    if days <= 30:
+        return round(float(mastery or 0), 1)
+    decay = max(0.70, 1.0 - (days - 30.0) / 365.0 * 0.45)
+    return round(float(mastery or 0) * decay, 1)
+
+
+def point_status(attempts: int, mastery: float, streak: int, distinct_questions: int) -> str:
+    if attempts <= 0:
+        return "unlearned"
+    if attempts < 2:
+        return "introduced"
+    if mastery >= 85 and streak >= 3 and distinct_questions >= 4:
+        return "proficient"
+    if mastery >= 70 and streak >= 2 and distinct_questions >= 3:
+        return "mastered"
+    if mastery >= 45:
+        return "learning"
+    return "introduced"
+
+
+def review_interval_days(mastery: float, streak: int) -> int:
+    if mastery < 40:
+        return 1
+    if mastery < 60:
+        return 2
+    if mastery < 75:
+        return 4
+    if mastery < 90:
+        return 7
+    return 14 if streak < 3 else 21
+
+
+def point_history(conn: sqlite3.Connection, book_id: str, point_id: str, limit: int = 20) -> dict:
+    point = conn.execute(
+        "SELECT * FROM knowledge_points WHERE id=? AND book_id=?", (point_id, book_id)
+    ).fetchone()
+    if point is None:
+        raise DomainError("point_not_found", "Knowledge point not found")
+    limit = max(1, min(100, int(limit or 20)))
+    attempts = conn.execute(
+        "SELECT correct, difficulty, question_key, mastery_before, mastery_after, weight, created_at "
+        "FROM point_attempts WHERE point_id=? ORDER BY created_at DESC LIMIT ?",
+        (point_id, limit),
+    ).fetchall()
+    why = (
+        f"当前掌握度 {round(float(point['mastery']), 1)}%，状态 {point['status']}；"
+        f"答对 {point['correct_count']} 次、答错 {point['wrong_count']} 次，"
+        f"连续答对 {point['streak']} 次、不同题目 {point['distinct_questions']} 道；"
+        f"下次建议复习 {point['review_due'] or '未安排'}。"
+    )
+    return {
+        "point": {
+            "id": point["id"], "title": point["title"],
+            "mastery": round(float(point["mastery"]), 1),
+            "effectiveMastery": effective_mastery(point["mastery"], point["last_answered_at"]),
+            "status": point["status"], "attempts": point["attempts"],
+            "correctCount": point["correct_count"], "wrongCount": point["wrong_count"],
+            "streak": point["streak"], "distinctQuestions": point["distinct_questions"],
+            "lastResult": point["last_result"], "lastAnsweredAt": point["last_answered_at"],
+            "reviewDue": point["review_due"],
+        },
+        "reason": why,
+        "attempts": [
+            {
+                "correct": bool(a["correct"]), "difficulty": a["difficulty"],
+                "questionKey": a["question_key"],
+                "before": round(float(a["mastery_before"]), 1),
+                "after": round(float(a["mastery_after"]), 1),
+                "weight": round(float(a["weight"]), 3),
+                "createdAt": a["created_at"],
+            }
+            for a in attempts
+        ],
+    }
+
+
+def review_reason(conn: sqlite3.Connection, chapter_id: str) -> str:
+    points = conn.execute(
+        "SELECT title, mastery, status, last_answered_at FROM knowledge_points "
+        "WHERE chapter_id=? ORDER BY mastery ASC LIMIT 1",
+        (chapter_id,),
+    ).fetchall()
+    if not points:
+        return "章节复习到期"
+    p = points[0]
+    last = (p["last_answered_at"] or "")[:10] or "未记录"
+    return (
+        f"最弱知识点「{p['title'][:60]}」掌握度 {round(float(p['mastery']), 1)}%，"
+        f"状态 {p['status']}，上次答题 {last}"
+    )
+
+
 def assess(conn: sqlite3.Connection, book_id: str, chapter_id: str, correct: int, total: int,
            evidence: str, unit_id: str | None = None, point_results: list[dict] | None = None) -> dict:
     if total <= 0:
@@ -1468,31 +1666,97 @@ def assess(conn: sqlite3.Connection, book_id: str, chapter_id: str, correct: int
     points = conn.execute(
         "SELECT * FROM knowledge_points WHERE chapter_id=? ORDER BY ordinal", (chapter_id,)
     ).fetchall()
-    result_map = {}
-    for item in point_results or []:
-        if isinstance(item, dict) and item.get("pointId"):
-            result_map[item["pointId"]] = bool(item.get("correct"))
+    result_items = {}
     valid_ids = {p["id"] for p in points}
-    result_map = {pid: value for pid, value in result_map.items() if pid in valid_ids}
+    for item in point_results or []:
+        if not isinstance(item, dict) or not item.get("pointId"):
+            continue
+        pid = str(item["pointId"])
+        if pid not in valid_ids:
+            continue
+        try:
+            difficulty = int(item.get("difficulty") or crow["difficulty"] or 3)
+        except Exception:
+            difficulty = 3
+        difficulty = max(1, min(5, difficulty))
+        question_key = str(item.get("questionKey") or "").strip()[:200]
+        if not question_key:
+            digest = hashlib.sha1(f"{pid}|{evidence.strip().lower()}".encode("utf-8")).hexdigest()[:16]
+            question_key = f"ev-{digest}"
+        result_items[pid] = {
+            "correct": bool(item.get("correct")),
+            "difficulty": difficulty,
+            "questionKey": question_key,
+        }
     if points:
         required = min(2, len(points))
-        if len(result_map) < required:
+        if len(result_items) < required:
             raise DomainError(
                 "point_results_required",
                 f"This chapter has {len(points)} knowledge points. Pass pointResults for at least "
                 f"{required} of the points actually tested; do not mark the whole chapter from one coarse answer.",
                 {"validPointIds": sorted(valid_ids)},
             )
+        point_changes = []
         for p in points:
-            if p["id"] not in result_map:
+            if p["id"] not in result_items:
                 continue
-            new = 100.0 if result_map[p["id"]] else max(0.0, float(p["mastery"]) * 0.5)
+            result = result_items[p["id"]]
+            correct_flag = result["correct"]
+            difficulty = result["difficulty"]
+            question_key = result["questionKey"]
+            prior = conn.execute(
+                "SELECT 1 FROM point_attempts WHERE point_id=? AND question_key=? LIMIT 1",
+                (p["id"], question_key),
+            ).fetchone()
+            same_question = prior is not None
+            old_stored = float(p["mastery"] or 0)
+            old_effective = effective_mastery(old_stored, p["last_answered_at"])
+            novelty = 0.30 if same_question else 1.0
+            difficulty_factor = 0.80 + 0.08 * difficulty
+            alpha = (0.34 if correct_flag else 0.40) * novelty * difficulty_factor
+            alpha = max(0.03, min(0.50, alpha))
+            target = 100.0 if correct_flag else 0.0
+            new_mastery = round(old_effective + alpha * (target - old_effective), 1)
+            new_mastery = max(0.0, min(100.0, new_mastery))
             attempts = p["attempts"] + 1
-            point_due = (date.today() + timedelta(days=1 if new < 70 else 3 if new < 85 else 7)).isoformat()
+            correct_count = p["correct_count"] + (1 if correct_flag else 0)
+            wrong_count = p["wrong_count"] + (0 if correct_flag else 1)
+            streak = p["streak"] + 1 if correct_flag else 0
+            distinct = p["distinct_questions"] + (0 if same_question else 1)
+            status = point_status(attempts, new_mastery, streak, distinct)
+            interval = review_interval_days(new_mastery, streak)
+            point_due = (date.today() + timedelta(days=interval)).isoformat()
             conn.execute(
-                "UPDATE knowledge_points SET mastery=?, attempts=?, review_due=?, updated_at=? WHERE id=?",
-                (round(new, 1), attempts, point_due, ts, p["id"]),
+                """UPDATE knowledge_points SET mastery=?, attempts=?, correct_count=?, wrong_count=?,
+                streak=?, distinct_questions=?, last_result=?, last_answered_at=?, status=?,
+                review_due=?, updated_at=? WHERE id=?""",
+                (
+                    new_mastery, attempts, correct_count, wrong_count, streak, distinct,
+                    "correct" if correct_flag else "wrong", ts, status, point_due, ts, p["id"],
+                ),
             )
+            conn.execute(
+                """INSERT INTO point_attempts(id,book_id,chapter_id,point_id,correct,difficulty,
+                question_key,mastery_before,mastery_after,weight,created_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    f"pa-{uuid.uuid4().hex[:12]}", book_id, chapter_id, p["id"],
+                    1 if correct_flag else 0, difficulty, question_key,
+                    round(old_effective, 1), new_mastery, round(alpha, 3), ts,
+                ),
+            )
+            point_changes.append({
+                "pointId": p["id"],
+                "title": p["title"],
+                "before": round(old_effective, 1),
+                "after": new_mastery,
+                "delta": round(new_mastery - old_effective, 1),
+                "status": status,
+                "streak": streak,
+                "reviewDue": point_due,
+                "sameQuestion": same_question,
+            })
         avg = conn.execute(
             "SELECT COALESCE(AVG(mastery),0) FROM knowledge_points WHERE chapter_id=?",
             (chapter_id,),
@@ -1501,6 +1765,7 @@ def assess(conn: sqlite3.Connection, book_id: str, chapter_id: str, correct: int
     else:
         old = float(crow["mastery"] or 0)
         mastery = round(score if old <= 0 else old * 0.6 + score * 0.4, 1)
+        point_changes = []
     conn.execute(
         """INSERT INTO assessments(id,book_id,chapter_id,unit_id,correct,total,score,mastery,
         evidence,point_results_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
@@ -1536,7 +1801,8 @@ def assess(conn: sqlite3.Connection, book_id: str, chapter_id: str, correct: int
         "score": score,
         "chapterMastery": mastery,
         "reviewDue": due,
-        "knowledgePointsUpdated": len(result_map),
+        "knowledgePointsUpdated": len(result_items),
+        "pointChanges": point_changes,
     }
 
 

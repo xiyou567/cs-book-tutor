@@ -1,6 +1,6 @@
 {
   "name": "cs-book-tutor",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "description": "Whole-book AI reading tutor for computer science books, with dynamic plans, evidence-based mastery and visual progress.",
@@ -35,6 +35,10 @@
     "sqlite"
   ],
   "license": "MIT",
+  "scripts": {
+    "test": "python -m unittest discover -s tests -v",
+    "test:host": "node --test tests/test_security.mjs"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/xiyou567/cs-book-tutor.git"

@@ -2,6 +2,18 @@
 
 一个运行在 DeepSeek Harness 里的通用 AI 阅读导师插件。它不是为了某一本教材写死的学习工具，而是让 AI 先真正读完一本书，再根据书的内容和你的情况制定计划，并带你逐段阅读、提问、记录掌握度。
 
+当前版本：**1.1.0**（数据库 schema v2）。开发验证环境：DSH Desktop `0.2.2-rc.5`，`desktop` profile。
+
+## 核心能力
+
+- 任意 PDF / EPUB / Markdown / TXT 导入，不写死书名、章节或计划。
+- 全书分析：逐块读取真实原文，读一块记一块，未读章节不能保存分析。
+- 动态计划：按真实章节长度、难度、依赖、个人目标和期限生成。
+- 复习优先：到期复习会先于新章节出现。
+- 知识点级掌握：每题必须记录真实考到的 2–4 个知识点，单次答对不会到 100。
+- 本地优先：书、计划、笔记、答题历史都在本机 SQLite。
+- API Token + 路径边界 + 资源上限；不是“局域网裸奔 API”。
+
 ## 使用
 
 1. 在输入框下方点击 **阅读导师**。
@@ -17,7 +29,10 @@
 ## 学习闭环
 
 - **复习优先**：`book_start` 发现到期复习时返回 `stage=review`，先做 10 分钟提取复习，再进新章节。
-- **知识点级掌握**：`book_assess` 必须带 2–4 个真实考到的知识点 `pointResults`；整章一个粗分数会被拒绝。
+- **知识点级证据**：`book_assess` 必须带 2–4 个真实考到的知识点 `pointResults`；整章一个粗分数会被拒绝。每个点可带 `questionKey` 和 `difficulty` 1–5。
+- **确定性掌握度**：后端按“旧掌握度 + 题目新颖度 + 难度 + 对错”计算，单次答对通常只到 30–40，不会直接 100；重复同一 `questionKey` 权重降到 0.30；答错逐步下降而不是直接减半；长期未复习会在展示和复习优先级中衰减。
+- **状态与历史**：每个知识点记录正确/错误次数、连续正确、不同题目数、最近结果、最近答题时间、复习日期；`point_attempts` 表保留每次变化，可在数据库追溯。
+- **状态分档**：`unlearned → introduced → learning → mastered → proficient`，需要掌握度、连续正确和不同题目数同时满足。
 - **跨会话续接**：`book_start.context` 只带上次评估、3 个薄弱点和最近笔记，新会话不用重读旧聊天。
 - 掌握度只来自真实问答，不按阅读时长计算。
 
@@ -67,6 +82,52 @@
 
 - 扫描版 PDF 没有 OCR；遇到纯图片 PDF 会明确报错，不会编造内容。
 - 预计完成时间是基于最近实际学习速度的估算，不是承诺。
+- 插件只增强 DSH，不替换 DSH 的模型、权限或审批设置。
+
+## 安全
+
+- API 每次请求都需要自动注入的本地 Token；没有 Token 返回 401。
+- 不发送通配 CORS 头，不允许任意网页跨域调用。
+- 删除书籍时客户端只传 `bookId`，服务端从数据库反查真实路径，并用 `path.resolve` / `path.relative` 限制在 `<dataDir>/books` 内。
+- 上传限制 1 GB；PDF 最多 5000 页；EPUB 最多 5000 条目、解压总量 512 MB、单条目 64 MB。
+- Python 子进程有超时、stdout/stderr 上限和最大 3 并发。
+- 工具参数和 HTTP 请求体在 Host 层统一校验，后端再次校验存在性和归属。
+
+详见 [docs/SECURITY.md](docs/SECURITY.md)。
+
+## 数据库与迁移
+
+- 当前 schema v2；旧 v1 数据库启动时自动加列并创建 `point_attempts`，不丢书、计划、笔记或答题记录。
+- 升级前建议备份 `~/.dsh/.cs-book-tutor/library.sqlite`。手动迁移会在 `backups/` 留副本。
+- 旧版知识点没有逐题历史，迁移会保守回填；新的评估才产生真实逐题证据。
+
+详见 [docs/DATABASE.md](docs/DATABASE.md)。
+
+## 测试
+
+```bash
+# Python backend + learning model + migration
+python -m unittest discover -s tests -v
+
+# Host path-security helper
+node --test tests/test_security.mjs
+```
+
+当前测试覆盖：导入/分析/计划/持久化、首次答对、重复题目、不同题目、答错、答题历史、复习间隔、v1→v2 迁移、路径穿越。
+
+## 文档
+
+- [架构](docs/ARCHITECTURE.md)
+- [安全](docs/SECURITY.md)
+- [数据库](docs/DATABASE.md)
+- [工具与 HTTP API](docs/API.md)
+
+## 已知限制
+
+- 扫描版 PDF 没有 OCR；纯图片 PDF 会明确报错。
+- iPad 上用插件需要把 DSH Web 暴露到同一局域网/私有网络；插件本身不是 iPad 原生 App。
+- 手写笔记以截图附件保存，AI 不会自动读取截图内容，也不做 OCR。
+- 复习原因可在「数据 → 待复习知识点」点击查看，并可通过 `/point-history` API 读取逐次答题历史；完整时间线页面尚未做。
 - 插件只增强 DSH，不替换 DSH 的模型、权限或审批设置。
 
 ## 安装

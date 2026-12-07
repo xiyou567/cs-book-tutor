@@ -12,6 +12,20 @@ window.__ModuleLoader__.load({
     const { useState, useEffect, useMemo, useRef, useCallback } = React
     const API = '/cs-book-tutor/api'
 
+    function apiToken() {
+      try {
+        return window.__CS_BOOK_TUTOR_TOKEN__ || ''
+      } catch {
+        return ''
+      }
+    }
+
+    function withToken(url) {
+      const token = apiToken()
+      if (!token || !url) return url
+      return `${url}${url.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}`
+    }
+
     const CSS = `
 .cbt-backdrop{position:fixed;inset:0;z-index:1200;background:var(--dsw-alias-bg-mask-2,rgba(0,0,0,.55));display:flex;align-items:center;justify-content:center;padding:22px;font-family:inherit;color:var(--dsw-alias-label-primary,#e8edf7)}
 .cbt-modal{width:min(1220px,97vw);height:min(840px,94vh);background:var(--dsw-alias-bg-layer-1,#10151f);border:1px solid var(--dsw-alias-border-l1,rgba(255,255,255,.12));border-radius:18px;box-shadow:0 28px 90px rgba(0,0,0,.55);display:flex;flex-direction:column;overflow:hidden;font-size:14px;--cbt-accent:#5b8def;--cbt-accent-2:#8b5cf6;--cbt-success:#45c088;--cbt-warn:#e6a23c;--cbt-danger:#ef6b6b;--cbt-grad-primary:linear-gradient(90deg,#2f6feb,#8b5cf6);--cbt-grad-success:linear-gradient(90deg,#45c088,#6ee7b7);--cbt-grad-cover:linear-gradient(145deg,#2f6feb,#6d4aff);--cbt-grad-week:linear-gradient(180deg,#5b8def,#3f5fbf);--cbt-glow:rgba(47,111,235,.3);--cbt-hero-bg:linear-gradient(135deg,rgba(47,111,235,.22),rgba(109,74,255,.22));--cbt-heat-1:rgba(69,192,136,.28);--cbt-heat-2:rgba(69,192,136,.48);--cbt-heat-3:rgba(69,192,136,.72);--cbt-heat-4:#45c088;--cbt-node-mastered-bg:rgba(69,192,136,.16);--cbt-node-mastered-border:rgba(69,192,136,.65);--cbt-node-learning-bg:rgba(230,162,60,.15);--cbt-node-learning-border:rgba(230,162,60,.6);--cbt-node-idle:var(--dsw-alias-bg-layer-2,#151b26);--cbt-node-edge:var(--dsw-alias-border-l3,rgba(255,255,255,.28));color-scheme:dark}
@@ -395,7 +409,11 @@ button.cbt-card{width:100%;font:inherit;color:inherit;text-align:left}
     }
 
     async function api(path, options) {
-      const response = await fetch(API + path, options)
+      const headers = new Headers(options?.headers || {})
+      const token = apiToken()
+      if (!token) throw new Error('插件 API 未授权：请刷新页面或重启 DSH 后再试')
+      headers.set('X-CS-Book-Tutor-Token', token)
+      const response = await fetch(API + path, { ...(options || {}), headers })
       let payload
       try {
         payload = await response.json()
@@ -1156,7 +1174,7 @@ button.cbt-card{width:100%;font:inherit;color:inherit;text-align:left}
             remindersCard)))
     }
 
-    function DataView({ data }) {
+    function DataView({ data, showToast }) {
       const cov = data.coverage
       const progress = data.progress
       const points = data.knowledgePoints || []
@@ -1205,7 +1223,20 @@ button.cbt-card{width:100%;font:inherit;color:inherit;text-align:left}
         h('div', { className: 'cbt-secthead' }, h('div', { className: 'cbt-secttitle' }, '每周学习趋势')),
         h(WeeklyTrend, { items: data.weeklyTrend || [] }))
 
-      const weakRows = weak.map((p) => h('div', { className: 'cbt-weakrow', key: p.id },
+      async function explainPoint(point) {
+        try {
+          const r = await api(`/point-history?bookId=${encodeURIComponent(data.book.id)}&pointId=${encodeURIComponent(point.id)}`)
+          showToast(r.reason || '暂无复习原因')
+        } catch (error) {
+          showToast(error.message || '读取复习原因失败')
+        }
+      }
+
+      const weakRows = weak.map((p) => h('button', {
+        type: 'button', className: 'cbt-weakrow', key: p.id, title: '点击查看为什么需要复习',
+        onClick: () => explainPoint(p),
+        style: { width: '100%', border: 0, background: 'none', color: 'inherit', font: 'inherit', textAlign: 'left', cursor: 'pointer' },
+      },
         h('span', null, p.title),
         h('span', { style: { color: 'var(--dsw-alias-state-warn-primary,#e6a23c)' } }, `${Math.round(p.mastery)}%`)))
 
@@ -1221,7 +1252,7 @@ button.cbt-card{width:100%;font:inherit;color:inherit;text-align:left}
 
       const reviewRows = due.slice(0, 8).map((r) => {
         const ch = (data.chapters || []).find((c) => c.id === r.chapterId)
-        return h('div', { className: 'cbt-weakrow', key: r.id },
+        return h('div', { className: 'cbt-weakrow', key: r.id, title: r.reason || '' },
           h('span', null, ch ? `Ch.${ch.ordinal} ${ch.title}` : r.chapterId),
           h('span', null, fmtFullDate(r.dueAt)))
       })
@@ -1368,7 +1399,7 @@ button.cbt-card{width:100%;font:inherit;color:inherit;text-align:left}
         try {
           await api('/delete-book', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ bookId: data.book.id, storedPath: data.book.storedPath }),
+            body: JSON.stringify({ bookId: data.book.id }),
           })
           showToast('书籍已删除')
           await onDeleted()
@@ -1453,8 +1484,8 @@ button.cbt-card{width:100%;font:inherit;color:inherit;text-align:left}
                 n.content ? h('div', { className: 'cbt-subtle', style: { marginTop: 4, lineHeight: 1.6 } }, n.content) : null,
                 (n.images || []).length
                   ? h('div', { className: 'cbt-note-images' }, n.images.map((img) => h('a', {
-                    key: img.id, className: 'cbt-note-thumb', href: img.url, target: '_blank', rel: 'noreferrer',
-                  }, h('img', { src: img.url, alt: '笔记截图', loading: 'lazy' }))))
+                    key: img.id, className: 'cbt-note-thumb', href: withToken(img.url), target: '_blank', rel: 'noreferrer',
+                  }, h('img', { src: withToken(img.url), alt: '笔记截图', loading: 'lazy' }))))
                   : null,
                 h('div', { className: 'cbt-unitmeta' }, h('span', null, new Date(n.createdAt).toLocaleString()))),
               h('button', { className: 'cbt-btn danger sm', onClick: () => deleteNote(n) }, '删除'))))),
@@ -1804,7 +1835,7 @@ button.cbt-card{width:100%;font:inherit;color:inherit;text-align:left}
             showToast,
           }))
       } else {
-        content = h('div', { className: 'cbt-scroll' }, h(DataView, { data }))
+        content = h('div', { className: 'cbt-scroll' }, h(DataView, { data, showToast }))
       }
 
       const modal = open ? ReactDOM.createPortal(
