@@ -132,7 +132,7 @@ node --test tests/test_security.mjs
 
 ## 安装
 
-GitHub 仓库：<https://github.com/xiyou567/cs-book-tutor>（当前为 private，可自行改为 public）
+GitHub 仓库：<https://github.com/xiyou567/cs-book-tutor>
 
 ```bash
 git clone https://github.com/xiyou567/cs-book-tutor.git
