@@ -1528,6 +1528,7 @@ button.cbt-card{width:100%;font:inherit;color:inherit;text-align:left}
     }
 
     function ReaderButton(props) {
+      const compact = Boolean(props.compact)
       const [open, setOpen] = useState(false)
       const [boot, setBoot] = useState(null)
       const [data, setData] = useState(null)
@@ -1894,10 +1895,16 @@ button.cbt-card{width:100%;font:inherit;color:inherit;text-align:left}
           type: 'button',
           className: 'cbt-btn',
           title: '打开 CS 阅读导师',
-          style: { borderRadius: 999, padding: '6px 11px', fontSize: 11.5 },
+          style: compact
+            ? { borderRadius: 8, padding: '4px 7px', fontSize: 11 }
+            : { borderRadius: 999, padding: '6px 11px', fontSize: 11.5 },
           onClick: () => setOpen(true),
-        }, h(Icon, { name: 'book', size: 13 }), '阅读导师'),
+        }, h(Icon, { name: 'book', size: 13 }), compact ? null : '阅读导师'),
         modal)
+    }
+
+    function HeroReaderButton(props) {
+      return h(ReaderButton, { ...props, compact: true })
     }
 
     return {
@@ -1908,6 +1915,14 @@ button.cbt-card{width:100%;font:inherit;color:inherit;text-align:left}
           id: 'cs-book-tutor',
           order: 30,
         }, ReaderButton))
+        // The composer dock is only rendered once the session has a live
+        // composer input. The blank-session Hero options row is the fallback so
+        // the plugin is still reachable from a fresh conversation.
+        ctx.slots.inject('conversation.hero.options', () => ctx.slots.register({
+          name: 'conversation.hero.options',
+          id: 'cs-book-tutor-hero',
+          order: 30,
+        }, HeroReaderButton))
       },
     }
   },
